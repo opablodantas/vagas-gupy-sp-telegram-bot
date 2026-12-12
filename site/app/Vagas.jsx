@@ -117,11 +117,11 @@ export default function Vagas() {
   const dateRef = useRef(null);
   const wpRef = useRef(null);
 
-  // Marca a visita: vagas que chegaram desde a última visita aparecem como NOVA.
+  // Vagas que chegaram desde a última visita aparecem como NOVA (horário do banco, não do aparelho).
+  const visitSaved = useRef(false);
   useEffect(() => {
     const prev = readLS(LAST_VISIT_KEY);
     if (prev) setNewSince(prev);
-    writeLS(LAST_VISIT_KEY, new Date().toISOString());
   }, []);
 
   /** Atualiza a URL (mantém a sessão do usuário e permite favoritar a busca). */
@@ -182,10 +182,13 @@ export default function Vagas() {
         supabase.from('vagas').select('id,link,titulo,empresa,cidade,estado,modelo,publicada_em,coletada_em', { count: 'exact' }),
         f,
       ).order('publicada_em', { ascending: false }).order('id', { ascending: false }).range(start, start + f.por - 1);
-      const { data, count, error } = await query;
+      // Referência de "novas vagas": a vaga mais recente já gravada no banco (imune a relógio errado no aparelho).
+      const latestQ = supabase.from('vagas').select('coletada_em').order('coletada_em', { ascending: false }).limit(1);
+      const [{ data, count, error }, latest] = await Promise.all([query, latestQ]);
       if (cancel) return;
       if (error) { setStatus('error'); return; }
-      loadedAt.current = new Date().toISOString();
+      loadedAt.current = latest.data?.[0]?.coletada_em || '1970-01-01T00:00:00Z';
+      if (!visitSaved.current) { visitSaved.current = true; writeLS(LAST_VISIT_KEY, loadedAt.current); }
       setJobs(data || []);
       setTotal(count || 0);
       setPending(0);
@@ -262,7 +265,7 @@ export default function Vagas() {
           {coletor && !coletorOk ? (
             <span>Coleta pausada · última há {coletorMin >= 60 ? `${Math.floor(coletorMin / 60)} h` : `${coletorMin} min`}</span>
           ) : (
-            <span><b style={{ color: 'var(--ink)' }}>Ao vivo</b>{lastHour !== null && <> · {lastHour}<span className="long"> vagas na última hora</span></>}{coletorMin !== null && <span className="long"> · atualizado há {coletorMin < 1 ? 'menos de 1' : coletorMin} min</span>}</span>
+            <span><b style={{ color: 'var(--ink)' }}>Ao vivo</b>{lastHour !== null && <> · {lastHour}<span className="long"> {lastHour === 1 ? 'vaga' : 'vagas'} na última hora</span></>}{coletorMin !== null && <span className="long"> · atualizado há {coletorMin < 1 ? 'menos de 1' : coletorMin} min</span>}</span>
           )}
         </div>
       </header>
@@ -355,7 +358,7 @@ export default function Vagas() {
 
           <div className="res">
             <div>
-              <h1 className="grotesk">{status === 'loading' ? 'Carregando vagas…' : `${total.toLocaleString('pt-BR')} vagas encontradas`}</h1>
+              <h1 className="grotesk">{status === 'loading' ? 'Carregando vagas…' : `${total.toLocaleString('pt-BR')} ${total === 1 ? 'vaga encontrada' : 'vagas encontradas'}`}</h1>
               <p>{total ? `Mostrando ${start}–${Math.min(start + f.por - 1, total)}` : 'Mostrando 0'} · mais recentes primeiro · {scope}</p>
             </div>
             <div className="res-actions">
