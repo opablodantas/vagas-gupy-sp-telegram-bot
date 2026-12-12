@@ -13,6 +13,12 @@ const UF = {
 };
 const WP = { 'on-site': 'Presencial', hybrid: 'Híbrido', remote: 'Remoto' };
 const WP_KEYS = ['on-site', 'hybrid', 'remote'];
+// Ícone de cada modelo de trabalho no card (prédio, prédio + casa, casa)
+const WP_ICON = {
+  'on-site': <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="1" /><path d="M9 7h1M14 7h1M9 11h1M14 11h1M10 21v-4h4v4" /></svg>,
+  hybrid: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M7 16l-4-4 4-4M17 8l4 4-4 4M3 12h18" /></svg>,
+  remote: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 11l9-7 9 7M5 10v10h14V10M10 20v-5h4v5" /></svg>,
+};
 const TIMES = [['all', 'Qualquer data'], ['1h', 'Última hora'], ['12h', 'Últimas 12h'], ['24h', 'Últimas 24h']];
 const HOURS = { '1h': 1, '12h': 12, '24h': 24 };
 const PER = [60, 120, 180, 240, 300, 600]; // múltiplos de 6 (cards por linha)
@@ -431,7 +437,7 @@ export default function Vagas() {
                     idade_min: Math.round((Date.now() - new Date(j.publicada_em).getTime()) / 60000), q: f.q || undefined,
                   })}>
                   <div className="card-top">
-                    <span className="tag">{WP[j.modelo] || 'Não informado'}</span>
+                    <span className={`tag tag-${j.modelo || 'na'}`} title="Modelo de trabalho">{WP_ICON[j.modelo]}{WP[j.modelo] || 'Não informado'}</span>
                     {newSince && new Date(j.coletada_em) > new Date(newSince) && <span className="new">NOVA</span>}
                     <span className="ago">{ago(j.publicada_em, now)}</span>
                   </div>

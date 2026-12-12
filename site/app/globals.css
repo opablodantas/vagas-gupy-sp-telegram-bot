@@ -70,8 +70,14 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
 .card { aspect-ratio: 1 / 1; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; min-width: 0; transition: border-color .15s, box-shadow .15s, transform .15s; }
 .card:hover { border-color: var(--accent); box-shadow: 0 8px 24px rgba(31,45,90,.12); transform: translateY(-2px); }
 .card-top { display: flex; align-items: center; gap: 6px; }
-.tag { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; background: #F0F2F7; color: var(--ink2); white-space: nowrap; }
-.new { font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 3px 6px; border-radius: 999px; background: #DCFCE7; color: #166534; }
+.tag { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 700; padding: 4px 9px; border-radius: 999px; background: #F0F2F7; color: var(--ink2); white-space: nowrap; }
+/* Modelo de trabalho bem visível: cor + ícone diferentes para cada um */
+.tag-on-site { background: #FFF0E0; color: #8A3B00; }
+.tag-hybrid { background: #EFE8FF; color: #5326A8; }
+.tag-remote { background: #DFF5E8; color: #0F6233; }
+.tag-na { background: #F0F2F7; color: #4A5368; font-weight: 600; }
+.card-top .tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.new { font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 3px 6px; border-radius: 999px; background: var(--accent); color: #fff; }
 .ago { margin-left: auto; font-size: 11px; color: var(--muted2); white-space: nowrap; }
 .card h3 { margin: 4px 0 0; font-size: 16px; line-height: 1.3; letter-spacing: -0.01em; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .company { margin: 0; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -136,7 +142,7 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .card { padding: 12px; border-radius: 16px; gap: 6px; }
   .card:hover { transform: none; }
-  .tag { font-size: 11px; padding: 3px 8px; } .new { font-size: 10px; padding: 3px 6px; }
+  .tag { font-size: 11px; padding: 3px 7px; } .new { font-size: 10px; padding: 3px 6px; }
   .card .ago { display: none; }
   .card h3 { font-size: 15px; line-height: 1.25; -webkit-line-clamp: 2; margin-top: 2px; }
   .company { font-size: 12px; }
