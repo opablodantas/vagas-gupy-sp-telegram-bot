@@ -16,7 +16,7 @@ const WP_KEYS = ['on-site', 'hybrid', 'remote'];
 const TIMES = [['all', 'Qualquer data'], ['1h', 'Última hora'], ['12h', 'Últimas 12h'], ['24h', 'Últimas 24h']];
 const HOURS = { '1h': 1, '12h': 12, '24h': 24 };
 const PER = [50, 100, 150, 200, 300, 500];
-const DEFAULT_UF = 'São Paulo';
+const DEFAULT_UF = ''; // padrão: todos os estados
 const POLL_MS = 60_000;
 const LAST_VISIT_KEY = 'vagas_gupy_ultima_visita';
 const TZ = 'America/Sao_Paulo';
@@ -100,7 +100,7 @@ export default function Vagas() {
   const [jobs, setJobs] = useState([]);
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState('loading'); // loading | ready | error
-  const [estados, setEstados] = useState([DEFAULT_UF]);
+  const [estados, setEstados] = useState([]);
   const [cidades, setCidades] = useState([]);
   const [coletor, setColetor] = useState(null);
   const [lastHour, setLastHour] = useState(null);
@@ -266,7 +266,7 @@ export default function Vagas() {
   const coletorMin = coletor ? Math.round((now - new Date(coletor).getTime()) / 60000) : null;
   const coletorOk = coletorMin !== null && coletorMin <= 20;
   const scope = f.cidade ? `${f.cidade} – ${uf(f.estado)}` : f.estado ? `Estado de ${uf(f.estado)}` : 'Todos os estados';
-  const estadoOpts = Array.from(new Set([...estados, ...(f.estado ? [f.estado] : [])])).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+  const estadoOpts = Array.from(new Set([...estados, ...(f.estado ? [f.estado] : [])])).filter(Boolean).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
   return (
     <div>

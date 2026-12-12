@@ -25,8 +25,11 @@ TELEGRAM_ATIVO = bool(TOKEN and CHAT_ID)
 # Intervalo entre consultas à Gupy, em minutos
 INTERVALO_MINUTOS = max(1, int(os.getenv("INTERVALO_MINUTOS", "5")))
 
-ESTADO_BUSCA = os.getenv("ESTADO_BUSCA", "São Paulo")
-NOME_FILTRO = os.getenv("NOME_FILTRO", "SÃO PAULO")
+# Coleta: vazio = todos os estados (o site mostra o Brasil inteiro)
+ESTADO_BUSCA = (os.getenv("ESTADO_BUSCA") or "").strip()
+# Telegram: só as vagas deste estado vão para o grupo (vazio = todas)
+ESTADO_TELEGRAM = (os.getenv("ESTADO_TELEGRAM", "São Paulo") or "").strip()
+NOME_FILTRO = os.getenv("NOME_FILTRO", ESTADO_TELEGRAM.upper() or "BRASIL")
 
 # API pública do portal da Gupy (a mesma que o site portal.gupy.io usa). A segunda é reserva.
 GUPY_ENDPOINTS = [
@@ -36,7 +39,7 @@ GUPY_ENDPOINTS = [
 POR_PAGINA = 50
 LIMITE_VELHAS = 20          # para a varredura após 20 vagas seguidas já conhecidas
 PAGINA_MAXIMA = 10          # ciclo normal: até 500 vagas mais recentes
-CARGA_MAX_PAGINAS = 200     # carga inicial: até 10.000 vagas...
+CARGA_MAX_PAGINAS = 600     # carga inicial: até 30.000 vagas...
 CARGA_DIAS = 30             # ...ou até chegar em vagas com mais de 30 dias
 
 TRADUCAO_MODELO = {"on-site": "Presencial", "hybrid": "Híbrido", "remote": "Remoto"}
@@ -193,7 +196,7 @@ def mensagem_telegram(reg):
         data_f, hora_f = brt.strftime("%d/%m/%Y"), brt.strftime("%H:%M")
     except Exception:
         data_f, hora_f = "Sem data", "--:--"
-    local = f"{reg['cidade'] or ESTADO_BUSCA} - {reg['estado'] or ESTADO_BUSCA}"
+    local = " - ".join(x for x in (reg['cidade'], reg['estado']) if x) or "Não informado"
     return (f"🎯 <b>VAGA GUPY - {NOME_FILTRO}!</b>\n\n"
             f"💼 <b>Vaga:</b> {reg['titulo']}\n"
             f"🏢 <b>Empresa:</b> {reg['empresa'] or 'Empresa não informada'}\n"
@@ -221,7 +224,9 @@ class ErroGupy(Exception):
 
 
 def ler_pagina(endpoint, offset):
-    params = {'state': ESTADO_BUSCA, 'limit': POR_PAGINA, 'offset': offset}
+    params = {'limit': POR_PAGINA, 'offset': offset}
+    if ESTADO_BUSCA:
+        params['state'] = ESTADO_BUSCA
     resposta = requests.get(endpoint, headers=HEADERS_GUPY, params=params, timeout=20)
     if resposta.status_code != 200:
         raise ErroGupy("erro_gupy", resposta.status_code, f"HTTP {resposta.status_code}")
@@ -243,7 +248,7 @@ def buscar_vagas_gupy():
         corte = inicio - timedelta(days=CARGA_DIAS)
         if carga:
             log.info(f"📦 Banco vazio: carga inicial das vagas dos últimos {CARGA_DIAS} dias (sem enviar ao Telegram).")
-        log.info(f"🚀 Varrendo vagas para: {NOME_FILTRO}...")
+        log.info(f"🚀 Varrendo vagas: {ESTADO_BUSCA or 'todos os estados'}...")
 
         endpoint = GUPY_ENDPOINTS[0]
         vagas_velhas = 0
@@ -267,9 +272,9 @@ def buscar_vagas_gupy():
                 log.info("   🔚 Não há mais vagas disponíveis nesta busca.")
                 break
 
-            # Segurança: só guarda vagas do estado pedido
+            # Se a coleta for de um estado só, descarta o que vier de outro estado
             registros = [montar_registro(v) for v in lista
-                         if v.get('jobUrl') and (v.get('state') or ESTADO_BUSCA) == ESTADO_BUSCA]
+                         if v.get('jobUrl') and (not ESTADO_BUSCA or v.get('state') == ESTADO_BUSCA)]
             resumo["vagas_lidas"] += len(registros)
             existentes = links_ja_salvos([r["link"] for r in registros])
 
@@ -294,6 +299,8 @@ def buscar_vagas_gupy():
                 for reg in novos:
                     if not executando:
                         break
+                    if ESTADO_TELEGRAM and reg["estado"] != ESTADO_TELEGRAM:
+                        continue
                     if enviar_mensagem_telegram(mensagem_telegram(reg), sem_preview=True):
                         resumo["telegram_enviadas"] += 1
                         log.info(f"✅ Telegram: {reg['titulo'][:50]}")
@@ -338,7 +345,8 @@ def main():
         return
 
     log.info("🤖 Bot de vagas Gupy iniciado!")
-    log.info(f"📌 Monitorando vagas para: {ESTADO_BUSCA}")
+    log.info(f"📌 Coletando vagas de: {ESTADO_BUSCA or 'todos os estados'}")
+    log.info(f"📨 Telegram recebe vagas de: {ESTADO_TELEGRAM or 'todos os estados'}")
     log.info(f"⏰ Verificando novas vagas a cada {INTERVALO_MINUTOS} minuto(s)")
     log.info(f"💬 Telegram: {'ativado' if TELEGRAM_ATIVO else 'desativado (só alimenta o site)'}")
 
