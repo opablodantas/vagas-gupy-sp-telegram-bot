@@ -1,0 +1,56 @@
+# Coleta as vagas da Gupy a cada 5 minutos, grava no Supabase (site) e envia ao Telegram.
+# Roda de graça no GitHub (repositório público), sem depender de computador ou VM ligada.
+name: Coletar vagas
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"   # a cada 5 min (o GitHub pode atrasar alguns minutos em horários de pico)
+  workflow_dispatch: {}      # botão "Run workflow" para rodar na hora
+
+concurrency:
+  group: coletar-vagas       # nunca roda duas coletas ao mesmo tempo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write             # usado só para manter o agendamento ativo (ver último passo)
+
+jobs:
+  coletar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45   # a carga inicial (primeira execução) pode levar uns 15 min
+    env:
+      SUPABASE_URL: https://linuduvmmowegyjhgysq.supabase.co
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      CHAT_ID_GRUPO: ${{ secrets.CHAT_ID_GRUPO || '@vagasgupysp' }}
+      ESTADO_BUSCA: ""                 # vazio = todos os estados (site)
+      ESTADO_TELEGRAM: "São Paulo"     # só vagas de SP vão para o grupo
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalar dependências
+        run: pip install -r requirements.txt
+
+      - name: Coletar vagas
+        run: |
+          if [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "Segredo SUPABASE_SECRET_KEY não configurado: coleta pulada."
+            exit 0
+          fi
+          python app.py --uma-vez
+
+      # O GitHub desativa agendamentos de repositórios públicos sem atividade por 60 dias.
+      # Reativar o próprio workflow a cada execução evita que a coleta pare sozinha.
+      - name: Manter agendamento ativo
+        if: always() && github.event_name == 'schedule'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/coletar-vagas.yml/enable" --silent

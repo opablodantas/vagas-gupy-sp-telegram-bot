@@ -26,7 +26,7 @@ Lá o robô está ativo 24/7. Entre, veja o formato das mensagens e acompanhe as
 Além do Telegram, as vagas agora alimentam um site com filtros por cargo, estado, cidade, data de criação e modelo de trabalho, cards das vagas mais recentes e aviso de "novas vagas" em tempo real.
 
 ```
-Gupy (API) ──> bot (app.py, VM Oracle) ──> Supabase (tabela vagas) ──> site Next.js (Vercel)
+Gupy (API) ──> bot (app.py, GitHub Actions) ──> Supabase (tabela vagas) ──> site Next.js (Vercel)
                          └──> Telegram
 ```
 
@@ -49,21 +49,35 @@ Visões prontas no Supabase (SQL Editor): `v_uso_diario`, `v_termos_buscados`, `
 
 > Primeira execução: com o banco vazio, o bot faz uma **carga inicial** das vagas dos últimos 30 dias de todo o Brasil **sem enviar nada ao Telegram** (pode levar alguns minutos). Depois disso, só as vagas novas vão para o grupo.
 
-> Endpoint: o bot usa a API pública do portal (`https://portal.gupy.io/api/job-search/jobs`) e, se ela falhar, a `employability-portal.gupy.io/api/v1/jobs` como reserva.
+> Endpoint: o bot usa a API pública do portal (`https://portal.gupy.io/api/job-search/jobs`). A antiga (`employability-portal.gupy.io/api/v1/jobs`) foi desativada pela Gupy.
 
-### Rodando o bot na VM (Oracle Always Free)
+### ☁️ Onde o bot roda: GitHub Actions (grátis, sem servidor)
+
+O workflow **Coletar vagas** (`.github/workflows/coletar-vagas.yml`) roda `python app.py --uma-vez` a cada 5 minutos. Não precisa de computador nem VM ligada.
+
+Para ativar, crie os segredos do repositório em **Settings › Secrets and variables › Actions › New repository secret**:
+
+| Segredo | Onde pegar |
+|---|---|
+| `SUPABASE_SECRET_KEY` | Supabase › Project Settings › API Keys › Secret key (`sb_secret_...`) |
+| `TELEGRAM_TOKEN` | @BotFather no Telegram › /mybots › seu bot › API Token |
+| `CHAT_ID_GRUPO` *(opcional)* | Padrão `@vagasgupysp`. Só crie se o grupo usar outro identificador |
+
+Depois, em **Actions › Coletar vagas › Run workflow**, rode uma vez para fazer a carga inicial. Os logs de cada execução ficam na aba **Actions** e na tabela `coletor_execucoes`.
+
+> Sem `SUPABASE_SECRET_KEY`, o workflow só registra "coleta pulada". O GitHub pode atrasar execuções agendadas em alguns minutos nos horários de pico.
+
+<details><summary>Alternativa: rodar em uma VM própria (loop contínuo)</summary>
 
 ```bash
-git pull
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # preencha SUPABASE_SECRET_KEY e, se quiser, o Telegram
+cp .env.example .env   # preencha as chaves
 sudo cp deploy/vagas-gupy.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now vagas-gupy
-journalctl -u vagas-gupy -f
 ```
-
-> ⚠️ A `SUPABASE_SECRET_KEY` dá acesso total ao banco: fica só no `.env` da VM, nunca no GitHub nem no site.
+Não rode a VM e o GitHub Actions ao mesmo tempo, ou as vagas chegam em dobro no Telegram.
+</details>
 
 ---
 
