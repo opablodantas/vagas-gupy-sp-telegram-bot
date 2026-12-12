@@ -1,0 +1,46 @@
+name: Buscar vagas
+
+# Roda o bot a cada 10 minutos, sem depender de um computador ligado.
+# O GitHub pode atrasar execuções agendadas em horários de pico.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: # permite rodar na mão pela aba Actions
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buscar-vagas
+  cancel-in-progress: false
+
+jobs:
+  buscar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+      CHAT_ID_GRUPO: ${{ secrets.CHAT_ID_GRUPO }}
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+    steps:
+      - name: Verificar configuração
+        id: config
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "::notice::Segredos não configurados (TELEGRAM_TOKEN, SUPABASE_URL, SUPABASE_SECRET_KEY). Busca pulada."
+            echo "pronto=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pronto=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.pronto == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.config.outputs.pronto == 'true'
+        with:
+          python-version: "3.12"
+          cache: pip
+      - if: steps.config.outputs.pronto == 'true'
+        run: pip install -r requirements.txt
+      - if: steps.config.outputs.pronto == 'true'
+        run: python app.py --uma-vez

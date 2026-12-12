@@ -1,7 +1,8 @@
 
 # 🤖 São Paulo Jobs Scout — Bot de Monitoramento Gupy no Telegram
 
-[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue)](https://www.python.org/)
+[![Python Version](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
+[![CI](https://github.com/opablodantas/vagas-gupy-sp-telegram-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/opablodantas/vagas-gupy-sp-telegram-bot/actions/workflows/ci.yml)
 [![Status](https://img.shields.io/badge/status-24%2F7%20online-brightgreen)](https://t.me/vagasgupysp)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
@@ -9,13 +10,13 @@
 
 Um **robô de caça** que varre silenciosamente a plataforma Gupy em busca de oportunidades no estado de **São Paulo** e as entrega fresquinhas no Telegram, sem há necessidade do usuário ficar recarregando páginas o dia todo.
 
-O bot foi projetado para rodar **24 horas por dia**, verificar novas vagas a cada 5 minutos. Quando encontra algo novo, *katchau!*, as informações da vaga são enviadas diretamente para o grupo.
+O bot roda sozinho no **GitHub Actions** a cada 10 minutos, sem precisar de um computador ligado (ou em loop no seu computador, se preferir). Quando encontra algo novo, *katchau!*, as informações da vaga são enviadas diretamente para o grupo.
 
 ---
 
 ## 📱 Veja funcionando ao vivo
 
-👉 **[Grupo Telegram: Vagas Gupy | São Paulo](https://web.telegram.org/k/#@vagasgupysp)**
+👉 **[Grupo Telegram: Vagas Gupy | São Paulo](https://t.me/vagasgupysp)**
 
 Lá o robô está ativo 24/7. Entre, veja o formato das mensagens e acompanhe as oportunidades em tempo real.
 
@@ -25,9 +26,9 @@ Lá o robô está ativo 24/7. Entre, veja o formato das mensagens e acompanhe as
 
 Diferente de bots que abrem navegador e consomem memória, este aqui foi pensado e projetado para:
 
-- **Interceptar a API oculta** da Gupy (a mesma que o site usa)
+- **Consultar a mesma API que o portal da Gupy usa** (`portal.gupy.io/api/job-search/jobs`)
 - **Consomir JSON puro** — rápido e leve
-- **Usar SQLite** como memória de elefante: nunca repete a mesma vaga
+- **Guardar as vagas já enviadas** (SQLite no computador ou Supabase na nuvem): nunca repete a mesma vaga
 - **Traduzir automaticamente** dados UTC para horário de Brasília
 - **Converte termos técnicos** (remote → Remoto, on-site → Presencial)
 
@@ -57,71 +58,81 @@ Tudo com **links diretos** e formatação limpa para mobile e pra ser prático.
 
 ---
 
-## 🛡️ Diferenciais técnicos (a parte que interessa pra quem programa)
+## 🛡️ Diferenciais técnicos
 
-| Característica | Abordagem aqui | Abordagem comum |
-|----------------|----------------|------------------|
-| Extração | API direct (requests) | Selenium (navegador) |
-| Consumo RAM | ~50MB | 500MB+ |
-| Velocidade por vaga | < 0.5s | 3-5s |
-| Controle de duplicatas | SQLite persistente | Memória volátil |
-| Execução contínua | Loop com signal handler | Cron job / agendador |
-
-**Tratamento de interrupção incluso**: se o bot for parado de propósito (Ctrl+C) ou por alguma problema na aplicação, ele avisa o grupo que entrou em manutenção e avisa quando voltar.
+| Característica | Como funciona aqui |
+|----------------|--------------------|
+| Extração | Chamadas diretas à API do portal (`requests`), sem abrir navegador |
+| Duplicatas | Cada vaga é registrada **só depois** que o Telegram confirma o envio |
+| Limite do Telegram | Até ~17 mensagens por minuto e espera automática quando o Telegram pede (HTTP 429) |
+| Primeira execução | Com a memória vazia, registra as vagas atuais **sem enviar**, para não lotar o grupo |
+| Mudança na API | Erro claro (`ErroGupy`) e execução marcada como falha no GitHub, que avisa por e-mail |
+| Qualidade | Testes automatizados (`pytest`) e lint (`ruff`) rodando em todo PR |
 
 ---
 
-## 🚀 Instalação em 4 passos
+## ☁️ Rodar sem computador ligado (GitHub Actions + Supabase)
 
-### 1. Clone o repositório
+O workflow `.github/workflows/buscar-vagas.yml` roda `python app.py --uma-vez` a cada 10 minutos.
+Como cada execução começa do zero, a memória das vagas enviadas fica no **Supabase** (tabela `vagas_enviadas`).
+
+1. **Supabase:** a tabela já foi criada no projeto. Em *Project Settings → API Keys*, copie a **URL do projeto** e uma **secret key** (`sb_secret_...`).
+2. **GitHub:** em *Settings → Secrets and variables → Actions → New repository secret*, crie:
+
+| Segredo | Valor |
+|---------|-------|
+| `TELEGRAM_TOKEN` | Token do bot (BotFather) |
+| `CHAT_ID_GRUPO` | ID do grupo (ex.: `-100...`) |
+| `SUPABASE_URL` | `https://<projeto>.supabase.co` |
+| `SUPABASE_SECRET_KEY` | A secret key do Supabase |
+
+3. Na aba **Actions**, abra *Buscar vagas* e clique em **Run workflow** para testar na hora.
+4. **Desligue o bot do seu computador** depois disso, para os dois não enviarem as mesmas vagas.
+
+Sem os segredos configurados, o workflow apenas pula a busca (não dá erro).
+
+> A primeira execução na nuvem só registra as vagas atuais. As vagas novas começam a chegar a partir da segunda.
+> O GitHub desativa workflows agendados em repositórios sem nenhum commit por 60 dias: basta reativar na aba Actions.
+
+---
+
+## 💻 Rodar no seu computador
+
 ```bash
 git clone https://github.com/opablodantas/vagas-gupy-sp-telegram-bot
 cd vagas-gupy-sp-telegram-bot
-```
-
-### 2. Ambiente virtual e dependências
-```bash
 python -m venv venv
-source venv/bin/activate  # ou venv\Scripts\activate no Windows
+source venv/bin/activate        # no Windows: venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env            # e preencha TELEGRAM_TOKEN e CHAT_ID_GRUPO
+python app.py                   # loop a cada 5 minutos (Ctrl+C para parar)
+python app.py --uma-vez         # uma busca e termina
 ```
 
-### 3. Configure o `.env` (igual do projeto original, adaptado)
-```env
-TELEGRAM_TOKEN=seu_token_aqui
-CHAT_ID_GRUPO=numero_do_grupo_aqui
-```
-
-### 4. Rode
-```bash
-python main.py
-```
-
-Pronto. Ele vai começar a varrer e enviar vagas.
+Sem as variáveis do Supabase no `.env`, o bot usa o arquivo local `vagas_gupy.db`. Um `vagas_gupy.db` de versões anteriores continua valendo.
 
 ---
 
-## ⚙️ Quer mudar para outro estado? Fácil
+## ⚙️ Quer mudar ou adicionar estados?
 
-No arquivo `main.py`, altere a lista `filtros_de_busca`:
+Em `app.py`, edite a lista `REGIOES`. Cada região pode ir para um grupo diferente:
 
 ```python
-filtros_de_busca = [
-    {"nome": "RIO GRANDE DO SUL", "params": {'state': 'Rio Grande do Sul', 'limit': 10}}
+REGIOES = [
+    Regiao(nome="SÃO PAULO", estado="São Paulo", variavel_chat="CHAT_ID_GRUPO"),
+    Regiao(nome="RIO DE JANEIRO", estado="Rio de Janeiro", variavel_chat="CHAT_ID_RJ"),
 ]
 ```
 
+---
 
-## 🔄 Execução contínua vs. Agendada
+## 🧪 Testes
 
-Este código foi modificado para rodar **em loop infinito**, diferente do original que rodava uma vez e parava.
-
-- **Loop padrão**: verifica a cada 5 minutos
-- **Para parar**: `Ctrl+C` (ele avisa o grupo antes de sair)
-- **Para rodar em segundo plano** (Linux/macOS): `nohup python main.py &`
-- **Para Windows**: pode usar Task Scheduler ou manter o terminal aberto
-
-Se quiser o comportamento original (uma execução e para), basta remover o `while` do `main()`.
+```bash
+pip install -r requirements-dev.txt
+pytest -q          # testes (sem acessar a internet)
+ruff check .       # lint
+```
 
 ---
 
@@ -129,11 +140,15 @@ Se quiser o comportamento original (uma execução e para), basta remover o `whi
 
 ```
 .
-├── main.py              # Código principal do bot
-├── vagas_gupy.db        # Banco SQLite (criado automaticamente)
-├── .env                 # Suas credenciais (não comitar!)
-├── requirements.txt     # Dependências
-└── README.md            # Este arquivo
+├── app.py                 # Orquestra a busca: regiões, modos loop e --uma-vez
+├── gupy.py                # Consulta a API da Gupy e monta a mensagem
+├── envio_telegram.py      # Envio para o Telegram com limite de mensagens
+├── armazenamento.py       # Memória das vagas: SQLite (local) ou Supabase (nuvem)
+├── tests/                 # Testes automatizados
+├── .github/workflows/     # CI e busca agendada
+├── requirements.txt       # Dependências
+├── requirements-dev.txt   # Dependências de desenvolvimento (pytest, ruff)
+└── .env.example           # Modelo das variáveis de ambiente
 ```
 
 ---
@@ -148,9 +163,9 @@ O código original cobria vagas para **Rio de Janeiro + Home Office** com uma ex
 A versão que você está vendo agora:
 
 - Adaptou para **apenas São Paulo** (state filter)
-- Adicionou **execução contínua** (loop de 5 minutos)
+- Adicionou **execução contínua** (loop de 5 minutos) e **execução agendada no GitHub Actions**
 - Incluiu **avisos de manutenção** (start/stop no Telegram)
-- Manteve o core de API + SQLite intacto
+- Migrou para a **nova API da Gupy** (dez/2026) e adicionou memória no Supabase, testes e CI
 
 **Todo respeito ao trabalho original.** Se você quer ver a implementação base ou entender como funciona a interceptação da API da Gupy, o repositório do Lucas é o melhor ponto de partida.
 
@@ -162,4 +177,4 @@ MIT — Use, modifique, compartilhe. Só não esquece de dar os créditos, combi
 
 ---
 
-**Grupo ao vivo:** [@vagasgupysp](https://web.telegram.org/k/#@vagasgupysp)
+**Grupo ao vivo:** [@vagasgupysp](https://t.me/vagasgupysp)
