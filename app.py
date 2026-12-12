@@ -36,6 +36,7 @@ NOME_FILTRO = os.getenv("NOME_FILTRO", ESTADO_TELEGRAM.upper() or "BRASIL")
 # A antiga (employability-portal.gupy.io/api/v1/jobs) foi desativada pela Gupy (responde 404).
 GUPY_API_URL = os.getenv("GUPY_API_URL", "https://portal.gupy.io/api/job-search/jobs")
 POR_PAGINA = 50
+LIMITE_GUPY = 10000        # a API não pagina além de 10.000 resultados por busca
 LIMITE_VELHAS = 20          # para a varredura após 20 vagas seguidas já conhecidas
 PAGINA_MAXIMA = 10          # ciclo normal: até 500 vagas mais recentes
 CARGA_MAX_PAGINAS = 600     # carga inicial: até 30.000 vagas...
@@ -238,6 +239,10 @@ def ler_pagina(endpoint, offset):
     if ESTADO_BUSCA:
         params['state'] = ESTADO_BUSCA
     resposta = requests.get(endpoint, headers=HEADERS_GUPY, params=params, timeout=20)
+    if resposta.status_code == 400 and offset + POR_PAGINA > LIMITE_GUPY:
+        # A Gupy só pagina até 10.000 vagas por busca: aqui é o fim da lista, não um erro
+        log.info(f"   🔚 Limite de paginação da Gupy atingido ({LIMITE_GUPY} vagas).")
+        return []
     if resposta.status_code != 200:
         raise ErroGupy("erro_gupy", resposta.status_code, f"HTTP {resposta.status_code}")
     try:

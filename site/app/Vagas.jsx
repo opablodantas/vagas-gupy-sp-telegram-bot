@@ -15,7 +15,7 @@ const WP = { 'on-site': 'Presencial', hybrid: 'Híbrido', remote: 'Remoto' };
 const WP_KEYS = ['on-site', 'hybrid', 'remote'];
 const TIMES = [['all', 'Qualquer data'], ['1h', 'Última hora'], ['12h', 'Últimas 12h'], ['24h', 'Últimas 24h']];
 const HOURS = { '1h': 1, '12h': 12, '24h': 24 };
-const PER = [50, 100, 150, 200, 300, 500];
+const PER = [60, 120, 180, 240, 300, 600]; // múltiplos de 6 (cards por linha)
 const DEFAULT_UF = ''; // padrão: todos os estados
 const POLL_MS = 60_000;
 const LAST_VISIT_KEY = 'vagas_gupy_ultima_visita';
@@ -56,7 +56,7 @@ function useFilters() {
       de: sp.get('de') || '',
       ate: sp.get('ate') || '',
       wp,
-      por: PER.includes(por) ? por : 50,
+      por: PER.includes(por) ? por : 60,
       pag: Math.max(1, Number(sp.get('pag')) || 1),
     };
   }, [sp]);
@@ -139,7 +139,7 @@ export default function Vagas() {
     for (const [k, v] of Object.entries(next)) {
       if (k === 'wp') { if (v.length === 3) p.delete('modelo'); else p.set('modelo', v.join(',')); continue; }
       if (k === 'estado') { if (v === DEFAULT_UF) p.delete('estado'); else p.set('estado', v); continue; }
-      const def = { data: 'all', por: 50, pag: 1 }[k];
+      const def = { data: 'all', por: 60, pag: 1 }[k];
       if (v === '' || v === null || v === undefined || v === def) p.delete(k); else p.set(k, String(v));
     }
     const qs = p.toString();
@@ -406,7 +406,7 @@ export default function Vagas() {
 
           {status === 'loading' && (
             <div className="grid" aria-hidden="true">
-              {Array.from({ length: 8 }).map((_, i) => (
+              {Array.from({ length: 12 }).map((_, i) => (
                 <div key={i} className="card">
                   <div className="sk" style={{ width: 80, height: 22, borderRadius: 999 }} />
                   <div className="sk" style={{ width: '92%', height: 18, marginTop: 6 }} />
