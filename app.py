@@ -1,5 +1,6 @@
 import os
 import sys
+import html
 import time
 import signal
 import logging
@@ -70,12 +71,22 @@ def enviar_mensagem_telegram(mensagem, sem_preview=False):
     if not TELEGRAM_ATIVO:
         return False
     try:
-        r = requests.post(
-            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
-            json={"chat_id": CHAT_ID, "text": mensagem, "parse_mode": "HTML",
-                  "disable_web_page_preview": sem_preview},
-            timeout=10,
-        )
+        for tentativa in range(2):
+            r = requests.post(
+                f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+                json={"chat_id": CHAT_ID, "text": mensagem, "parse_mode": "HTML",
+                      "disable_web_page_preview": sem_preview},
+                timeout=10,
+            )
+            if r.status_code != 429 or tentativa == 1:
+                break
+            # Limite do Telegram: espera o tempo pedido e tenta de novo uma vez
+            try:
+                espera = int(r.json().get("parameters", {}).get("retry_after", 30))
+            except Exception:
+                espera = 30
+            log.warning(f"Telegram pediu para esperar {espera}s (limite de mensagens).")
+            time.sleep(min(espera, 120))
         if r.status_code != 200:
             log.warning(f"Telegram respondeu {r.status_code}: {r.text[:200]}")
         return r.status_code == 200
@@ -191,21 +202,22 @@ def montar_registro(vaga):
 
 
 def mensagem_telegram(reg):
+    e = lambda v: html.escape(str(v), quote=False)  # títulos com <, > ou & quebravam a mensagem
     try:
         brt = datetime.fromisoformat(reg["publicada_em"]) - timedelta(hours=3)
         data_f, hora_f = brt.strftime("%d/%m/%Y"), brt.strftime("%H:%M")
     except Exception:
         data_f, hora_f = "Sem data", "--:--"
     local = " - ".join(x for x in (reg['cidade'], reg['estado']) if x) or "Não informado"
-    return (f"🎯 <b>VAGA GUPY - {NOME_FILTRO}!</b>\n\n"
-            f"💼 <b>Vaga:</b> {reg['titulo']}\n"
-            f"🏢 <b>Empresa:</b> {reg['empresa'] or 'Empresa não informada'}\n"
-            f"📍 <b>Local:</b> {local}\n"
+    return (f"🎯 <b>VAGA GUPY - {e(NOME_FILTRO)}!</b>\n\n"
+            f"💼 <b>Vaga:</b> {e(reg['titulo'])}\n"
+            f"🏢 <b>Empresa:</b> {e(reg['empresa'] or 'Empresa não informada')}\n"
+            f"📍 <b>Local:</b> {e(local)}\n"
             f"💻 <b>Modelo:</b> {TRADUCAO_MODELO.get(reg['modelo'] or '', 'Não informado')}\n"
             f"📄 <b>Tipo:</b> {reg['tipo']}\n"
             f"♿ <b>PCD:</b> {'Sim' if reg['pcd'] else 'Não informado'}\n"
             f"📅 <b>Data:</b> {data_f} às {hora_f}\n\n"
-            f"🔗 <a href='{reg['link']}'>Clique aqui para se candidatar na plataforma</a>")
+            f"🔗 <a href=\"{html.escape(reg['link'], quote=True)}\">Clique aqui para se candidatar na plataforma</a>")
 
 
 # --- 7. VARREDURA DA GUPY ---
