@@ -36,6 +36,20 @@ Gupy (API) ──> bot (app.py, VM Oracle) ──> Supabase (tabela vagas) ─�
 - **Telegram opcional:** sem `TELEGRAM_TOKEN`/`CHAT_ID_GRUPO`, o bot só alimenta o site.
 - **Site:** pasta `site/` (Next.js). Variáveis na Vercel: `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (chave pública, somente leitura).
 
+### 📊 Logs para análise
+
+| Onde | O que registra |
+|---|---|
+| `logs/bot.log` (na VM) | Log detalhado do bot, com rotação automática (5 arquivos de 5 MB) |
+| Tabela `coletor_execucoes` | Um registro por ciclo: duração, páginas, vagas lidas e novas, envios ao Telegram, status e erro |
+| Tabela `eventos` | Uso anônimo do site: visitas, consultas (filtros e total de resultados), cliques em vagas, "mostrar novas vagas" e erros. Sem nome, e-mail ou IP |
+
+Visões prontas no Supabase (SQL Editor): `v_uso_diario`, `v_termos_buscados`, `v_filtros_usados` e `v_coletor_saude`. Exemplo: `select * from v_termos_buscados where sem_resultado > 0;` mostra o que as pessoas procuram e não encontram. Logs com mais de 90 dias são apagados automaticamente.
+
+> Primeira execução: com o banco vazio, o bot faz uma **carga inicial** das vagas dos últimos 30 dias **sem enviar nada ao Telegram**. Depois disso, só as vagas novas vão para o grupo.
+
+> Endpoint: o bot usa a API pública do portal (`https://portal.gupy.io/api/job-search/jobs`) e, se ela falhar, a `employability-portal.gupy.io/api/v1/jobs` como reserva.
+
 ### Rodando o bot na VM (Oracle Always Free)
 
 ```bash

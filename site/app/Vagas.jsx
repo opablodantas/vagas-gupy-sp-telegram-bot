@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '../lib/supabase';
+import { registrar } from '../lib/eventos';
 
 const UF = {
   'Acre': 'AC', 'Alagoas': 'AL', 'Amapá': 'AP', 'Amazonas': 'AM', 'Bahia': 'BA', 'Ceará': 'CE', 'Distrito Federal': 'DF',
@@ -122,7 +123,13 @@ export default function Vagas() {
   useEffect(() => {
     const prev = readLS(LAST_VISIT_KEY);
     if (prev) setNewSince(prev);
-  }, []);
+    let ref = '';
+    try { ref = document.referrer ? new URL(document.referrer).hostname : ''; } catch { /* sem referência */ }
+    registrar('visita', {
+      ref, retorno: Boolean(prev),
+      utm_source: sp.get('utm_source') || undefined, utm_medium: sp.get('utm_medium') || undefined, utm_campaign: sp.get('utm_campaign') || undefined,
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Atualiza a URL (mantém a sessão do usuário e permite favoritar a busca). */
   const update = useCallback((patch, { keepPage = false } = {}) => {
@@ -186,11 +193,15 @@ export default function Vagas() {
       const latestQ = supabase.from('vagas').select('coletada_em').order('coletada_em', { ascending: false }).limit(1);
       const [{ data, count, error }, latest] = await Promise.all([query, latestQ]);
       if (cancel) return;
-      if (error) { setStatus('error'); return; }
+      if (error) { setStatus('error'); registrar('erro', { etapa: 'lista', codigo: error.code || null }); return; }
       loadedAt.current = latest.data?.[0]?.coletada_em || '1970-01-01T00:00:00Z';
       if (!visitSaved.current) { visitSaved.current = true; writeLS(LAST_VISIT_KEY, loadedAt.current); }
       setJobs(data || []);
       setTotal(count || 0);
+      registrar('consulta', {
+        q: f.q || undefined, estado: f.estado || 'todos', cidade: f.cidade || undefined, data: f.data,
+        modelo: f.wp.length === 3 ? 'todos' : f.wp.join(',') || 'nenhum', por: f.por, pag: f.pag, total: count || 0,
+      });
       setPending(0);
       setStatus('ready');
     }
@@ -231,6 +242,7 @@ export default function Vagas() {
   }, []);
 
   function showPending() {
+    registrar('mostrar_novas', { quantidade: pending });
     setNewSince(loadedAt.current);
     if (f.pag !== 1) update({}, { keepPage: false }); else setReloadKey((k) => k + 1);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -411,8 +423,13 @@ export default function Vagas() {
 
           {status === 'ready' && total > 0 && (
             <div className="grid">
-              {jobs.map((j) => (
-                <a key={j.id} className="card" href={j.link} target="_blank" rel="noopener noreferrer">
+              {jobs.map((j, i) => (
+                <a key={j.id} className="card" href={j.link} target="_blank" rel="noopener noreferrer"
+                  onClick={() => registrar('clique_vaga', {
+                    vaga_id: j.id, posicao: start + i, pag: page, modelo: j.modelo, cidade: j.cidade,
+                    nova: Boolean(newSince && new Date(j.coletada_em) > new Date(newSince)),
+                    idade_min: Math.round((Date.now() - new Date(j.publicada_em).getTime()) / 60000), q: f.q || undefined,
+                  })}>
                   <div className="card-top">
                     <span className="tag">{WP[j.modelo] || 'Não informado'}</span>
                     {newSince && new Date(j.coletada_em) > new Date(newSince) && <span className="new">NOVA</span>}
@@ -447,7 +464,7 @@ export default function Vagas() {
             </>
           )}
 
-          <p className="foot">Vagas públicas publicadas na Gupy, coletadas automaticamente. Site independente, sem vínculo com a Gupy.<br />Ao clicar em uma vaga você é levado à página oficial para se candidatar.</p>
+          <p className="foot">Vagas públicas publicadas na Gupy, coletadas automaticamente. Site independente, sem vínculo com a Gupy.<br />Ao clicar em uma vaga você é levado à página oficial para se candidatar. Registramos dados de uso anônimos (sem nome, e-mail ou IP) para melhorar o site.</p>
         </div>
       </div>
     </div>
