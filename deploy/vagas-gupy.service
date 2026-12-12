@@ -1,0 +1,20 @@
+# Serviço systemd para manter o bot rodando 24h na VM (reinicia sozinho se cair ou se a VM reiniciar).
+# Instalação (ajuste o usuário e o caminho se forem diferentes):
+#   sudo cp deploy/vagas-gupy.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vagas-gupy
+#   journalctl -u vagas-gupy -f      # acompanhar os logs
+[Unit]
+Description=Bot de vagas Gupy (coletor do site + Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/vagas-gupy-sp-telegram-bot
+ExecStart=/home/ubuntu/vagas-gupy-sp-telegram-bot/venv/bin/python app.py
+Restart=always
+RestartSec=30
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

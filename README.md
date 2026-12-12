@@ -21,13 +21,44 @@ Lá o robô está ativo 24/7. Entre, veja o formato das mensagens e acompanhe as
 
 ---
 
+## 🌐 Site: vagas-gupy.vercel.app (novo)
+
+Além do Telegram, as vagas agora alimentam um site com filtros por cargo, estado, cidade, data de criação e modelo de trabalho, cards das vagas mais recentes e aviso de "novas vagas" em tempo real.
+
+```
+Gupy (API) ──> bot (app.py, VM Oracle) ──> Supabase (tabela vagas) ──> site Next.js (Vercel)
+                         └──> Telegram
+```
+
+- **Banco:** Supabase (plano gratuito). A tabela `vagas` substitui o SQLite: evita vagas repetidas e é lida pelo site.
+- **Limpeza automática:** um job diário (`pg_cron`, 03h de Brasília) apaga vagas publicadas há mais de 30 dias.
+- **Intervalo da consulta:** `INTERVALO_MINUTOS` no `.env` (padrão 5).
+- **Telegram opcional:** sem `TELEGRAM_TOKEN`/`CHAT_ID_GRUPO`, o bot só alimenta o site.
+- **Site:** pasta `site/` (Next.js). Variáveis na Vercel: `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (chave pública, somente leitura).
+
+### Rodando o bot na VM (Oracle Always Free)
+
+```bash
+git pull
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env   # preencha SUPABASE_SECRET_KEY e, se quiser, o Telegram
+sudo cp deploy/vagas-gupy.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now vagas-gupy
+journalctl -u vagas-gupy -f
+```
+
+> ⚠️ A `SUPABASE_SECRET_KEY` dá acesso total ao banco: fica só no `.env` da VM, nunca no GitHub nem no site.
+
+---
+
 ## 🧠 Como funciona — sem firula
 
 Diferente de bots que abrem navegador e consomem memória, este aqui foi pensado e projetado para:
 
 - **Interceptar a API oculta** da Gupy (a mesma que o site usa)
 - **Consomir JSON puro** — rápido e leve
-- **Usar SQLite** como memória de elefante: nunca repete a mesma vaga
+- **Usar Supabase (Postgres)** como memória de elefante: nunca repete a mesma vaga
 - **Traduzir automaticamente** dados UTC para horário de Brasília
 - **Converte termos técnicos** (remote → Remoto, on-site → Presencial)
 
@@ -86,15 +117,18 @@ source venv/bin/activate  # ou venv\Scripts\activate no Windows
 pip install -r requirements.txt
 ```
 
-### 3. Configure o `.env` (igual do projeto original, adaptado)
+### 3. Configure o `.env` (modelo em `.env.example`)
 ```env
+SUPABASE_URL=https://seu-projeto.supabase.co
+SUPABASE_SECRET_KEY=sua_chave_secreta
+INTERVALO_MINUTOS=5
 TELEGRAM_TOKEN=seu_token_aqui
 CHAT_ID_GRUPO=numero_do_grupo_aqui
 ```
 
 ### 4. Rode
 ```bash
-python main.py
+python app.py
 ```
 
 Pronto. Ele vai começar a varrer e enviar vagas.
@@ -103,12 +137,11 @@ Pronto. Ele vai começar a varrer e enviar vagas.
 
 ## ⚙️ Quer mudar para outro estado? Fácil
 
-No arquivo `main.py`, altere a lista `filtros_de_busca`:
+No `.env`, ajuste `ESTADO_BUSCA` e `NOME_FILTRO`:
 
-```python
-filtros_de_busca = [
-    {"nome": "RIO GRANDE DO SUL", "params": {'state': 'Rio Grande do Sul', 'limit': 10}}
-]
+```env
+ESTADO_BUSCA=Rio Grande do Sul
+NOME_FILTRO=RIO GRANDE DO SUL
 ```
 
 
@@ -118,7 +151,7 @@ Este código foi modificado para rodar **em loop infinito**, diferente do origin
 
 - **Loop padrão**: verifica a cada 5 minutos
 - **Para parar**: `Ctrl+C` (ele avisa o grupo antes de sair)
-- **Para rodar em segundo plano** (Linux/macOS): `nohup python main.py &`
+- **Para rodar em segundo plano** (Linux/macOS): `nohup python app.py &`
 - **Para Windows**: pode usar Task Scheduler ou manter o terminal aberto
 
 Se quiser o comportamento original (uma execução e para), basta remover o `while` do `main()`.
@@ -129,8 +162,9 @@ Se quiser o comportamento original (uma execução e para), basta remover o `whi
 
 ```
 .
-├── main.py              # Código principal do bot
-├── vagas_gupy.db        # Banco SQLite (criado automaticamente)
+├── app.py               # Bot: coleta na Gupy, grava no Supabase e envia no Telegram
+├── deploy/              # Serviço systemd para rodar 24h na VM
+├── site/                # Site Next.js (Vercel)
 ├── .env                 # Suas credenciais (não comitar!)
 ├── requirements.txt     # Dependências
 └── README.md            # Este arquivo
