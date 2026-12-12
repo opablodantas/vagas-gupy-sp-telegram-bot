@@ -1,261 +1,362 @@
 import os
-import time
-import sqlite3
-import requests
-import signal
 import sys
-from dotenv import load_dotenv
-from datetime import datetime, timedelta
+import time
+import signal
+import logging
+from logging.handlers import RotatingFileHandler
+from datetime import datetime, timedelta, timezone
 
-# --- 1. CONFIGURAÇÕES E CAMINHOS ---
+import requests
+from dotenv import load_dotenv
+
+# --- 1. CONFIGURAÇÕES ---
 DIRETORIO_ATUAL = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(DIRETORIO_ATUAL, '.env'))
-CAMINHO_BANCO = os.path.join(DIRETORIO_ATUAL, 'vagas_gupy.db')
 
+# Supabase (banco que alimenta o site, evita vagas repetidas e guarda os logs)
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_SECRET_KEY")  # chave secreta (service_role). Nunca publique.
+
+# Telegram (opcional: sem token/chat, o bot só alimenta o site)
 TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID_GRUPO")
+TELEGRAM_ATIVO = bool(TOKEN and CHAT_ID)
 
-TRADUCAO_MODELO = {
-    "on-site": "Presencial",
-    "hybrid": "Híbrido",
-    "remote": "Remoto"
-}
+# Intervalo entre consultas à Gupy, em minutos
+INTERVALO_MINUTOS = max(1, int(os.getenv("INTERVALO_MINUTOS", "5")))
 
+ESTADO_BUSCA = os.getenv("ESTADO_BUSCA", "São Paulo")
+NOME_FILTRO = os.getenv("NOME_FILTRO", "SÃO PAULO")
+
+# API pública do portal da Gupy (a mesma que o site portal.gupy.io usa). A segunda é reserva.
+GUPY_ENDPOINTS = [
+    os.getenv("GUPY_API_URL", "https://portal.gupy.io/api/job-search/jobs"),
+    "https://employability-portal.gupy.io/api/v1/jobs",
+]
+POR_PAGINA = 50
+LIMITE_VELHAS = 20          # para a varredura após 20 vagas seguidas já conhecidas
+PAGINA_MAXIMA = 10          # ciclo normal: até 500 vagas mais recentes
+CARGA_MAX_PAGINAS = 200     # carga inicial: até 10.000 vagas...
+CARGA_DIAS = 30             # ...ou até chegar em vagas com mais de 30 dias
+
+TRADUCAO_MODELO = {"on-site": "Presencial", "hybrid": "Híbrido", "remote": "Remoto"}
 TRADUCAO_TIPO_VAGA = {
     "vacancy_type_effective": "Efetivo",
     "vacancy_type_apprentice": "Jovem Aprendiz",
     "vacancy_type_internship": "Estágio",
     "vacancy_type_temporary": "Temporário",
-    "vacancy_type_freelancer": "Freelancer"
+    "vacancy_type_freelancer": "Freelancer",
 }
 
-# Flag para controle de interrupção
+# --- 2. LOGS (tela + arquivo logs/bot.log com rotação: 5 arquivos de 5 MB) ---
+os.makedirs(os.path.join(DIRETORIO_ATUAL, "logs"), exist_ok=True)
+log = logging.getLogger("vagas")
+log.setLevel(logging.INFO)
+_fmt = logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%Y-%m-%d %H:%M:%S")
+for _h in (logging.StreamHandler(sys.stdout),
+           RotatingFileHandler(os.path.join(DIRETORIO_ATUAL, "logs", "bot.log"),
+                               maxBytes=5 * 1024 * 1024, backupCount=5, encoding="utf-8")):
+    _h.setFormatter(_fmt)
+    log.addHandler(_h)
+
 executando = True
 
-# --- 2. FUNÇÕES DE MENSAGEM DO TELEGRAM ---
-def enviar_mensagem_telegram(mensagem):
-    """Envia uma mensagem simples para o Telegram"""
-    if not TOKEN or not CHAT_ID:
-        return
-    
+
+# --- 3. TELEGRAM ---
+def enviar_mensagem_telegram(mensagem, sem_preview=False):
+    if not TELEGRAM_ATIVO:
+        return False
     try:
-        url_tg = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-        payload_tg = {"chat_id": CHAT_ID, "text": mensagem, "parse_mode": "HTML"}
-        requests.post(url_tg, json=payload_tg, timeout=10)
+        r = requests.post(
+            f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+            json={"chat_id": CHAT_ID, "text": mensagem, "parse_mode": "HTML",
+                  "disable_web_page_preview": sem_preview},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            log.warning(f"Telegram respondeu {r.status_code}: {r.text[:200]}")
+        return r.status_code == 200
     except Exception as e:
-        print(f"❌ Erro ao enviar mensagem de status: {e}")
+        log.error(f"Erro ao enviar para o Telegram: {e}")
+        return False
+
 
 def enviar_mensagem_manutencao():
-    """Envia mensagem avisando que o bot entrou em manutenção"""
-    mensagem = "⚠️ <b>MANUTENÇÃO</b>\n\nO robô de vagas está passando por manutenção no momento. Em breve retornaremos com as atualizações!"
-    enviar_mensagem_telegram(mensagem)
+    enviar_mensagem_telegram("⚠️ <b>MANUTENÇÃO</b>\n\nO robô de vagas está passando por manutenção no momento. Em breve retornaremos com as atualizações!")
+
 
 def enviar_mensagem_retorno():
-    """Envia mensagem avisando que o bot voltou"""
-    mensagem = "✅ <b>ROBÔ ATIVADO</b>\n\nManutenção concluída! O robô de vagas está funcionando normalmente novamente e continuará enviando as vagas disponíveis."
-    enviar_mensagem_telegram(mensagem)
+    enviar_mensagem_telegram("✅ <b>ROBÔ ATIVADO</b>\n\nManutenção concluída! O robô de vagas está funcionando normalmente novamente e continuará enviando as vagas disponíveis.")
 
-# --- 3. TRATAMENTO DE INTERRUPÇÃO ---
+
+# --- 4. INTERRUPÇÃO ---
 def signal_handler(signum, frame):
-    """Trata sinais de interrupção (Ctrl+C, SIGTERM)"""
     global executando
-    print("\n🛑 Recebido sinal de interrupção. Encerrando o bot...")
+    log.info("🛑 Recebido sinal de interrupção. Encerrando o bot...")
     executando = False
     enviar_mensagem_manutencao()
     sys.exit(0)
 
-# Registrar os handlers de sinal
+
 signal.signal(signal.SIGINT, signal_handler)
 signal.signal(signal.SIGTERM, signal_handler)
 
-# --- 4. BANCO DE DADOS ---
-def iniciar_banco():
-    conn = sqlite3.connect(CAMINHO_BANCO)
-    cursor = conn.cursor()
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS vagas_enviadas (
-            link TEXT PRIMARY KEY,
-            data_publicacao TEXT,
-            titulo TEXT
-        )
-    ''')
-    conn.commit()
-    return conn, cursor
 
-# --- 5. MOTOR DE BUSCA DA GUPY (APENAS SÃO PAULO) ---
-def buscar_vagas_gupy():
-    print("🚀 Iniciando varredura detalhada na API da Gupy...")
-    conn, cursor = iniciar_banco()
-    
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'application/json, text/plain, */*',
-        'Origin': 'https://portal.gupy.io'
+# --- 5. SUPABASE (API REST) ---
+def _headers_supabase(extra=None):
+    h = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}", "Content-Type": "application/json"}
+    if extra:
+        h.update(extra)
+    return h
+
+
+def banco_vazio():
+    """True se a tabela vagas ainda não tem nenhuma vaga (primeira execução)."""
+    r = requests.get(f"{SUPABASE_URL}/rest/v1/vagas", headers=_headers_supabase(),
+                     params={"select": "id", "limit": "1"}, timeout=15)
+    r.raise_for_status()
+    return len(r.json()) == 0
+
+
+def links_ja_salvos(links):
+    """Retorna o conjunto de links que já existem na tabela vagas (1 consulta por página)."""
+    if not links:
+        return set()
+    lista = ",".join('"' + l.replace('"', '') + '"' for l in links)
+    r = requests.get(f"{SUPABASE_URL}/rest/v1/vagas", headers=_headers_supabase(),
+                     params={"select": "link", "link": f"in.({lista})"}, timeout=15)
+    r.raise_for_status()
+    return {row["link"] for row in r.json()}
+
+
+def salvar_vagas(registros):
+    """Insere vagas novas; se alguma já existir (link repetido), é ignorada."""
+    if not registros:
+        return
+    r = requests.post(f"{SUPABASE_URL}/rest/v1/vagas", headers=_headers_supabase(
+        {"Prefer": "resolution=ignore-duplicates,return=minimal"}),
+        params={"on_conflict": "link"}, json=registros, timeout=30)
+    r.raise_for_status()
+
+
+def atualizar_status(vagas_novas):
+    """Registra a hora da última varredura (o site mostra 'atualizado há X min')."""
+    try:
+        requests.patch(f"{SUPABASE_URL}/rest/v1/coletor_status", headers=_headers_supabase(
+            {"Prefer": "return=minimal"}), params={"id": "eq.1"},
+            json={"ultima_execucao": datetime.now(timezone.utc).isoformat(), "vagas_novas": vagas_novas},
+            timeout=10)
+    except Exception as e:
+        log.warning(f"Não foi possível atualizar o status do coletor: {e}")
+
+
+def registrar_execucao(resumo):
+    """Grava o log do ciclo na tabela coletor_execucoes (base para análise)."""
+    try:
+        r = requests.post(f"{SUPABASE_URL}/rest/v1/coletor_execucoes", headers=_headers_supabase(
+            {"Prefer": "return=minimal"}), json=resumo, timeout=10)
+        if r.status_code >= 300:
+            log.warning(f"Log do ciclo não foi gravado ({r.status_code}): {r.text[:200]}")
+    except Exception as e:
+        log.warning(f"Log do ciclo não foi gravado: {e}")
+
+
+# --- 6. CONVERSÕES ---
+def data_utc_iso(data_api):
+    """Converte a publishedDate da Gupy (UTC) para ISO com fuso, aceito pelo Postgres."""
+    if not data_api:
+        return None
+    try:
+        limpa = data_api.replace("Z", "").split(".")[0]
+        return datetime.strptime(limpa, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc).isoformat()
+    except Exception:
+        return None
+
+
+def montar_registro(vaga):
+    return {
+        "link": vaga.get("jobUrl"),
+        "titulo": vaga.get("name") or "Título Indisponível",
+        "empresa": vaga.get("careerPageName") or None,
+        "cidade": vaga.get("city") or None,
+        "estado": vaga.get("state") or None,
+        "modelo": vaga.get("workplaceType") if vaga.get("workplaceType") in TRADUCAO_MODELO else None,
+        "tipo": TRADUCAO_TIPO_VAGA.get(vaga.get("type", ""), "Outros"),
+        "pcd": bool(vaga.get("disabilities")),
+        "publicada_em": data_utc_iso(vaga.get("publishedDate")) or datetime.now(timezone.utc).isoformat(),
     }
-    
-    url_api = "https://employability-portal.gupy.io/api/v1/jobs"
-    
-    # Apenas filtro para São Paulo
-    filtros_de_busca = [
-        {"nome": "SÃO PAULO", "params": {'state': 'São Paulo', 'limit': 10}}
-    ]
 
-    vagas_enviadas_ciclo = 0
 
-    for filtro in filtros_de_busca:
-        print(f"\n🔎 Varrendo vagas para: {filtro['nome']}...")
-        
+def mensagem_telegram(reg):
+    try:
+        brt = datetime.fromisoformat(reg["publicada_em"]) - timedelta(hours=3)
+        data_f, hora_f = brt.strftime("%d/%m/%Y"), brt.strftime("%H:%M")
+    except Exception:
+        data_f, hora_f = "Sem data", "--:--"
+    local = f"{reg['cidade'] or ESTADO_BUSCA} - {reg['estado'] or ESTADO_BUSCA}"
+    return (f"🎯 <b>VAGA GUPY - {NOME_FILTRO}!</b>\n\n"
+            f"💼 <b>Vaga:</b> {reg['titulo']}\n"
+            f"🏢 <b>Empresa:</b> {reg['empresa'] or 'Empresa não informada'}\n"
+            f"📍 <b>Local:</b> {local}\n"
+            f"💻 <b>Modelo:</b> {TRADUCAO_MODELO.get(reg['modelo'] or '', 'Não informado')}\n"
+            f"📄 <b>Tipo:</b> {reg['tipo']}\n"
+            f"♿ <b>PCD:</b> {'Sim' if reg['pcd'] else 'Não informado'}\n"
+            f"📅 <b>Data:</b> {data_f} às {hora_f}\n\n"
+            f"🔗 <a href='{reg['link']}'>Clique aqui para se candidatar na plataforma</a>")
+
+
+# --- 7. VARREDURA DA GUPY ---
+HEADERS_GUPY = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'application/json, text/plain, */*',
+    'Origin': 'https://portal.gupy.io',
+    'Referer': 'https://portal.gupy.io/',
+}
+
+
+class ErroGupy(Exception):
+    def __init__(self, status, http_status=None, msg=""):
+        super().__init__(msg)
+        self.status, self.http_status = status, http_status
+
+
+def ler_pagina(endpoint, offset):
+    params = {'state': ESTADO_BUSCA, 'limit': POR_PAGINA, 'offset': offset}
+    resposta = requests.get(endpoint, headers=HEADERS_GUPY, params=params, timeout=20)
+    if resposta.status_code != 200:
+        raise ErroGupy("erro_gupy", resposta.status_code, f"HTTP {resposta.status_code}")
+    try:
+        return resposta.json().get('data', [])
+    except Exception:
+        raise ErroGupy("bloqueado", resposta.status_code, "a Gupy não devolveu JSON (possível bloqueio)")
+
+
+def buscar_vagas_gupy():
+    inicio = datetime.now(timezone.utc)
+    resumo = {"iniciada_em": inicio.isoformat(), "paginas_lidas": 0, "vagas_lidas": 0, "vagas_novas": 0,
+              "telegram_enviadas": 0, "carga_inicial": False, "status": "ok", "http_status": None,
+              "erro": None, "endpoint": GUPY_ENDPOINTS[0]}
+    try:
+        carga = banco_vazio()
+        resumo["carga_inicial"] = carga
+        limite_paginas = CARGA_MAX_PAGINAS if carga else PAGINA_MAXIMA
+        corte = inicio - timedelta(days=CARGA_DIAS)
+        if carga:
+            log.info(f"📦 Banco vazio: carga inicial das vagas dos últimos {CARGA_DIAS} dias (sem enviar ao Telegram).")
+        log.info(f"🚀 Varrendo vagas para: {NOME_FILTRO}...")
+
+        endpoint = GUPY_ENDPOINTS[0]
         vagas_velhas = 0
-        LIMITE_VELHAS = 20
-        PAGINA_MAXIMA = 35
-        
-        for pagina in range(1, PAGINA_MAXIMA + 1):
+        for pagina in range(1, limite_paginas + 1):
             if not executando:
-                conn.close()
-                return
-            
-            print(f"   ⏳ Lendo página {pagina} de {PAGINA_MAXIMA}...")
-            
-            offset = (pagina - 1) * 10
-            
-            params_atuais = filtro['params'].copy()
-            params_atuais['offset'] = offset
-            
+                break
+            offset = (pagina - 1) * POR_PAGINA
             try:
-                resposta = requests.get(url_api, headers=headers, params=params_atuais, timeout=15)
-                
-                if resposta.status_code != 200: 
-                    print(f"🛑 Erro de conexão. Código HTTP: {resposta.status_code}")
-                    break
-                
-                try:
-                    dados_json = resposta.json()
-                except Exception:
-                    print(f"🛑 Fomos bloqueados! O servidor não enviou os dados JSON.")
-                    break
-
-                lista_vagas = dados_json.get('data', [])
-                if not lista_vagas: 
-                    print("   🔚 Não há mais vagas disponíveis nesta busca.")
-                    break
-
-                for vaga in lista_vagas:
-                    if not executando:
-                        conn.close()
-                        return
-                    
-                    link_vaga = vaga.get('jobUrl', '')
-                    if not link_vaga: continue
-                    
-                    titulo = vaga.get('name', 'Título Indisponível')
-                    empresa = vaga.get('careerPageName', 'Empresa não informada')
-                    
-                    # Localização específica
-                    cidade = vaga.get('city', 'São Paulo')
-                    estado = vaga.get('state', 'São Paulo')
-                    local = f"{cidade} - {estado}"
-                    
-                    modelo = TRADUCAO_MODELO.get(vaga.get('workplaceType', ''), "Não informado")
-                    tipo = TRADUCAO_TIPO_VAGA.get(vaga.get('type', ''), "Outros")
-                    pcd = "Sim" if vaga.get('disabilities') else "Não informado"
-
-                    data_iso = vaga.get('publishedDate', '')
-                    try:
-                        data_limpa = data_iso.split('.')[0] 
-                        data_utc = datetime.strptime(data_limpa, "%Y-%m-%dT%H:%M:%S")
-                        data_brt = data_utc - timedelta(hours=3)
-                        data_f = data_brt.strftime("%d/%m/%Y")
-                        hora_f = data_brt.strftime("%H:%M")
-                    except Exception:
-                        data_f, hora_f = "Sem data", "--:--"
-
-                    cursor.execute('SELECT 1 FROM vagas_enviadas WHERE link = ?', (link_vaga,))
-                    if cursor.fetchone():
-                        vagas_velhas += 1
-                        if vagas_velhas >= LIMITE_VELHAS: 
-                            break
-                    else:
-                        vagas_velhas = 0 
-                        cursor.execute('INSERT INTO vagas_enviadas VALUES (?, ?, ?)', (link_vaga, data_f, titulo))
-                        conn.commit()
-                        vagas_enviadas_ciclo += 1
-                        
-                        titulo_mensagem = f"🎯 <b>VAGA GUPY - {filtro['nome']}!</b>"
-                        mensagem = f"{titulo_mensagem}\n\n" \
-                                   f"💼 <b>Vaga:</b> {titulo}\n" \
-                                   f"🏢 <b>Empresa:</b> {empresa}\n" \
-                                   f"📍 <b>Local:</b> {local}\n" \
-                                   f"💻 <b>Modelo:</b> {modelo}\n" \
-                                   f"📄 <b>Tipo:</b> {tipo}\n" \
-                                   f"♿ <b>PCD:</b> {pcd}\n" \
-                                   f"📅 <b>Data:</b> {data_f} às {hora_f}\n\n" \
-                                   f"🔗 <a href='{link_vaga}'>Clique aqui para se candidatar na plataforma</a>"
-
-                        url_tg = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
-                        payload_tg = {"chat_id": CHAT_ID, "text": mensagem, "parse_mode": "HTML", "disable_web_page_preview": True}
-                        
-                        try:
-                            r = requests.post(url_tg, json=payload_tg, timeout=10)
-                            if r.status_code == 200:
-                                print(f"✅ Enviada ({filtro['nome']}): {titulo[:40]}...")
-                        except Exception as e:
-                            print(f"❌ Erro ao enviar para o Telegram: {e}")
-                        
-                        time.sleep(2)
-                
-                if vagas_velhas >= LIMITE_VELHAS:
-                    print(f"   🛑 Muitas vagas antigas ({LIMITE_VELHAS}). Pulando para a próxima busca.")
-                    break 
-
-            except Exception as e:
-                print(f"⚠️ Erro de execução: {e}")
+                lista = ler_pagina(endpoint, offset)
+            except (ErroGupy, requests.RequestException) as e:
+                # Na primeira página, tenta o endpoint reserva antes de desistir
+                if pagina == 1 and endpoint == GUPY_ENDPOINTS[0]:
+                    log.warning(f"⚠️ Endpoint principal falhou ({e}). Tentando o reserva...")
+                    endpoint = GUPY_ENDPOINTS[1]
+                    resumo["endpoint"] = endpoint
+                    lista = ler_pagina(endpoint, offset)
+                else:
+                    raise
+            resumo["paginas_lidas"] += 1
+            if not lista:
+                log.info("   🔚 Não há mais vagas disponíveis nesta busca.")
                 break
 
-    conn.close()
-    print(f"\n✅ Varredura finalizada! {vagas_enviadas_ciclo} novas vagas enviadas.")
-    return vagas_enviadas_ciclo
+            # Segurança: só guarda vagas do estado pedido
+            registros = [montar_registro(v) for v in lista
+                         if v.get('jobUrl') and (v.get('state') or ESTADO_BUSCA) == ESTADO_BUSCA]
+            resumo["vagas_lidas"] += len(registros)
+            existentes = links_ja_salvos([r["link"] for r in registros])
 
-# --- 6. LOOP PRINCIPAL COM EXECUÇÃO CONTÍNUA ---
+            novos, chegou_no_corte = [], False
+            for reg in registros:
+                if carga and datetime.fromisoformat(reg["publicada_em"]) < corte:
+                    chegou_no_corte = True
+                    break
+                if reg["link"] in existentes:
+                    vagas_velhas += 1
+                    if not carga and vagas_velhas >= LIMITE_VELHAS:
+                        break
+                else:
+                    vagas_velhas = 0
+                    novos.append(reg)
+
+            salvar_vagas(novos)
+            resumo["vagas_novas"] += len(novos)
+            log.info(f"   📄 Página {pagina}: {len(registros)} lidas, {len(novos)} novas.")
+
+            if not carga:
+                for reg in novos:
+                    if not executando:
+                        break
+                    if enviar_mensagem_telegram(mensagem_telegram(reg), sem_preview=True):
+                        resumo["telegram_enviadas"] += 1
+                        log.info(f"✅ Telegram: {reg['titulo'][:50]}")
+                        time.sleep(2)
+
+            if chegou_no_corte:
+                log.info(f"   🛑 Chegou em vagas com mais de {CARGA_DIAS} dias. Carga inicial concluída.")
+                break
+            if not carga and vagas_velhas >= LIMITE_VELHAS:
+                log.info(f"   🛑 {LIMITE_VELHAS} vagas seguidas já conhecidas. Fim da varredura.")
+                break
+            if carga:
+                time.sleep(1)  # carga inicial: uma página por segundo, para não sobrecarregar a Gupy
+
+    except ErroGupy as e:
+        resumo.update(status=e.status, http_status=e.http_status, erro=str(e))
+        log.error(f"🛑 Erro na Gupy: {e}")
+    except requests.HTTPError as e:
+        resp = getattr(e, "response", None)
+        resumo.update(status="erro_supabase", http_status=getattr(resp, "status_code", None),
+                      erro=f"{e} {getattr(resp, 'text', '')[:500]}")
+        log.error(f"⚠️ Erro no Supabase: {resumo['erro']}")
+    except Exception as e:
+        resumo.update(status="erro", erro=str(e)[:2000])
+        log.exception("⚠️ Erro inesperado no ciclo")
+
+    fim = datetime.now(timezone.utc)
+    resumo["finalizada_em"] = fim.isoformat()
+    resumo["duracao_ms"] = int((fim - inicio).total_seconds() * 1000)
+    if resumo["status"] == "ok":
+        atualizar_status(resumo["vagas_novas"])
+    registrar_execucao(resumo)
+    log.info(f"✅ Ciclo finalizado: {resumo['vagas_novas']} novas, {resumo['telegram_enviadas']} no Telegram, "
+             f"status={resumo['status']}, {resumo['duracao_ms']} ms.")
+    return resumo
+
+
+# --- 8. LOOP PRINCIPAL ---
 def main():
-    global executando
-    
-    if not TOKEN or not CHAT_ID:
-        print("❌ ERRO: Token do Telegram ou Chat ID não encontrados no arquivo .env!")
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        log.error("❌ SUPABASE_URL ou SUPABASE_SECRET_KEY não encontrados no arquivo .env!")
         return
-    
-    print("🤖 Bot de vagas Gupy iniciado!")
-    print("📌 Monitorando apenas vagas para o estado de São Paulo")
-    print("⏰ O bot ficará em execução contínua, verificando novas vagas a cada 5 minutos")
-    print("🔴 Para parar o bot, pressione Ctrl+C\n")
-    
-    # Envia mensagem de inicialização
+
+    log.info("🤖 Bot de vagas Gupy iniciado!")
+    log.info(f"📌 Monitorando vagas para: {ESTADO_BUSCA}")
+    log.info(f"⏰ Verificando novas vagas a cada {INTERVALO_MINUTOS} minuto(s)")
+    log.info(f"💬 Telegram: {'ativado' if TELEGRAM_ATIVO else 'desativado (só alimenta o site)'}")
+
     enviar_mensagem_retorno()
-    
     ciclo = 0
-    
     while executando:
         ciclo += 1
-        print(f"\n{'='*50}")
-        print(f"🔄 CICLO #{ciclo} - {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}")
-        print(f"{'='*50}")
-        
+        log.info(f"🔄 CICLO #{ciclo}")
         try:
-            vagas_enviadas = buscar_vagas_gupy()
-            
-            if vagas_enviadas == 0:
-                print("📭 Nenhuma vaga nova encontrada neste ciclo.")
-            
-            # Aguarda 5 minutos antes da próxima verificação
-            print(f"\n⏳ Aguardando 5 minutos até a próxima verificação...")
-            for _ in range(300):  # 300 segundos = 5 minutos
-                if not executando:
-                    break
-                time.sleep(1)
-                
-        except Exception as e:
-            print(f"❌ Erro crítico no ciclo #{ciclo}: {e}")
-            # Aguarda 1 minuto antes de tentar novamente em caso de erro
-            time.sleep(60)
+            buscar_vagas_gupy()
+        except Exception:
+            log.exception(f"❌ Erro crítico no ciclo #{ciclo}")
+        log.info(f"⏳ Aguardando {INTERVALO_MINUTOS} minuto(s) até a próxima verificação...")
+        for _ in range(INTERVALO_MINUTOS * 60):
+            if not executando:
+                break
+            time.sleep(1)
+
 
 if __name__ == '__main__':
     main()

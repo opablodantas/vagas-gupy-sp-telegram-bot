@@ -1,0 +1,7 @@
+.env
+vagas_gupy.db
+__pycache__/
+venv/
+site/node_modules/
+site/.next/
+logs/
