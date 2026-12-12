@@ -32,11 +32,9 @@ ESTADO_BUSCA = (os.getenv("ESTADO_BUSCA") or "").strip()
 ESTADO_TELEGRAM = (os.getenv("ESTADO_TELEGRAM", "São Paulo") or "").strip()
 NOME_FILTRO = os.getenv("NOME_FILTRO", ESTADO_TELEGRAM.upper() or "BRASIL")
 
-# API pública do portal da Gupy (a mesma que o site portal.gupy.io usa). A segunda é reserva.
-GUPY_ENDPOINTS = [
-    os.getenv("GUPY_API_URL", "https://portal.gupy.io/api/job-search/jobs"),
-    "https://employability-portal.gupy.io/api/v1/jobs",
-]
+# API pública do portal da Gupy (a mesma que o site portal.gupy.io usa).
+# A antiga (employability-portal.gupy.io/api/v1/jobs) foi desativada pela Gupy (responde 404).
+GUPY_API_URL = os.getenv("GUPY_API_URL", "https://portal.gupy.io/api/job-search/jobs")
 POR_PAGINA = 50
 LIMITE_VELHAS = 20          # para a varredura após 20 vagas seguidas já conhecidas
 PAGINA_MAXIMA = 10          # ciclo normal: até 500 vagas mais recentes
@@ -252,7 +250,7 @@ def buscar_vagas_gupy():
     inicio = datetime.now(timezone.utc)
     resumo = {"iniciada_em": inicio.isoformat(), "paginas_lidas": 0, "vagas_lidas": 0, "vagas_novas": 0,
               "telegram_enviadas": 0, "carga_inicial": False, "status": "ok", "http_status": None,
-              "erro": None, "endpoint": GUPY_ENDPOINTS[0]}
+              "erro": None, "endpoint": GUPY_API_URL}
     try:
         carga = banco_vazio()
         resumo["carga_inicial"] = carga
@@ -262,23 +260,15 @@ def buscar_vagas_gupy():
             log.info(f"📦 Banco vazio: carga inicial das vagas dos últimos {CARGA_DIAS} dias (sem enviar ao Telegram).")
         log.info(f"🚀 Varrendo vagas: {ESTADO_BUSCA or 'todos os estados'}...")
 
-        endpoint = GUPY_ENDPOINTS[0]
         vagas_velhas = 0
         for pagina in range(1, limite_paginas + 1):
             if not executando:
                 break
             offset = (pagina - 1) * POR_PAGINA
             try:
-                lista = ler_pagina(endpoint, offset)
-            except (ErroGupy, requests.RequestException) as e:
-                # Na primeira página, tenta o endpoint reserva antes de desistir
-                if pagina == 1 and endpoint == GUPY_ENDPOINTS[0]:
-                    log.warning(f"⚠️ Endpoint principal falhou ({e}). Tentando o reserva...")
-                    endpoint = GUPY_ENDPOINTS[1]
-                    resumo["endpoint"] = endpoint
-                    lista = ler_pagina(endpoint, offset)
-                else:
-                    raise
+                lista = ler_pagina(GUPY_API_URL, offset)
+            except requests.RequestException as e:
+                raise ErroGupy("erro_gupy", None, f"falha de conexão com a Gupy: {e}")
             resumo["paginas_lidas"] += 1
             if not lista:
                 log.info("   🔚 Não há mais vagas disponíveis nesta busca.")
@@ -354,7 +344,14 @@ def buscar_vagas_gupy():
 def main():
     if not SUPABASE_URL or not SUPABASE_KEY:
         log.error("❌ SUPABASE_URL ou SUPABASE_SECRET_KEY não encontrados no arquivo .env!")
-        return
+        return 1
+
+    # Modo agendado (GitHub Actions): roda um ciclo e encerra, sem mensagens de manutenção no grupo
+    if "--uma-vez" in sys.argv:
+        log.info(f"🤖 Execução única | coleta: {ESTADO_BUSCA or 'todos os estados'} | "
+                 f"Telegram: {'ativado para ' + (ESTADO_TELEGRAM or 'todos') if TELEGRAM_ATIVO else 'desativado'}")
+        resumo = buscar_vagas_gupy()
+        return 0 if resumo["status"] == "ok" else 1
 
     log.info("🤖 Bot de vagas Gupy iniciado!")
     log.info(f"📌 Coletando vagas de: {ESTADO_BUSCA or 'todos os estados'}")
@@ -379,4 +376,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)

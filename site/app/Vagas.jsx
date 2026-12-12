@@ -264,7 +264,7 @@ export default function Vagas() {
   const pageNums = Array.from({ length: Math.min(5, pages) }, (_, i) => lo + i).filter((n) => n <= pages);
   const wpSummary = f.wp.length === 3 ? 'Todos os modelos' : f.wp.length === 0 ? 'Nenhum selecionado' : f.wp.map((k) => WP[k]).join(', ');
   const coletorMin = coletor ? Math.round((now - new Date(coletor).getTime()) / 60000) : null;
-  const coletorOk = coletorMin !== null && coletorMin <= 20;
+  const coletorOk = coletorMin !== null && coletorMin <= 30; // o agendamento do GitHub pode atrasar alguns minutos
   const scope = f.cidade ? `${f.cidade} – ${uf(f.estado)}` : f.estado ? `Estado de ${uf(f.estado)}` : 'Todos os estados';
   const estadoOpts = Array.from(new Set([...estados, ...(f.estado ? [f.estado] : [])])).filter(Boolean).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 
