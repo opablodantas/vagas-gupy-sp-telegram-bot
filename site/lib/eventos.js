@@ -27,5 +27,9 @@ function dispositivo() {
 /** Envia um evento sem travar a tela; falhas são ignoradas. */
 export function registrar(tipo, dados = {}) {
   if (!supabase || typeof window === 'undefined') return;
-  supabase.from('eventos').insert({ sessao: sessao(), tipo, dispositivo: dispositivo(), dados }).then(() => {}, () => {});
+  // Navegadores controlados por automação (robôs, testes) se identificam: marcamos para o painel poder excluir.
+  let auto = false;
+  try { auto = navigator.webdriver === true; } catch { /* ignora */ }
+  const extra = auto ? { ...dados, auto: true } : dados;
+  supabase.from('eventos').insert({ sessao: sessao(), tipo, dispositivo: dispositivo(), dados: extra }).then(() => {}, () => {});
 }
